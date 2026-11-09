@@ -44,7 +44,19 @@ logger = logging.getLogger("auth")
 # Pre-authorized Spotify client ID with extended quota mode
 SPOTIFY_CLIENT_ID = "d420a117a32841c2b3474932e49fb54b"
 SPOTIFY_REDIRECT_URI = "http://127.0.0.1:8989/login"
+SPOTIFY_DEFAULT_CLIENT_REDIRECT_URI = "http://127.0.0.1:8989/ncspot_login"
 SPOTIFY_PORT = 8989
+VALID_CALLBACK_PATHS = ("/login", "/ncspot_login", "/callback")
+
+def get_spotify_redirect_uri(client_id: Optional[str] = None) -> str:
+    """Returns the matching OAuth redirect URI for the given client ID."""
+    env_uri = os.environ.get("SPOTIFY_REDIRECT_URI", "").strip()
+    if env_uri:
+        return env_uri
+    cid = (client_id.strip() if client_id and client_id.strip() else None) or get_spotify_client_id()
+    if cid == SPOTIFY_CLIENT_ID:
+        return SPOTIFY_DEFAULT_CLIENT_REDIRECT_URI
+    return SPOTIFY_REDIRECT_URI
 
 def get_spotify_client_id() -> str:
     """Returns effective Spotify client ID: session > config > env > default."""
@@ -172,9 +184,10 @@ def generate_pkce_pair() -> Tuple[str, str]:
     challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
     return verifier, challenge
 
-def build_auth_url(verifier: str, client_id: Optional[str] = None, redirect_uri: str = SPOTIFY_REDIRECT_URI) -> Tuple[str, str]:
+def build_auth_url(verifier: str, client_id: Optional[str] = None, redirect_uri: Optional[str] = None) -> Tuple[str, str]:
     """Builds the authorization URL and returns (auth_url, state)."""
     cid = (client_id.strip() if client_id and client_id.strip() else None) or get_spotify_client_id()
+    effective_redirect_uri = (redirect_uri.strip() if redirect_uri and redirect_uri.strip() else None) or get_spotify_redirect_uri(cid)
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
     state = secrets.token_urlsafe(16)
@@ -182,7 +195,7 @@ def build_auth_url(verifier: str, client_id: Optional[str] = None, redirect_uri:
     params = {
         "response_type": "code",
         "client_id": cid,
-        "redirect_uri": redirect_uri,
+        "redirect_uri": effective_redirect_uri,
         "scope": " ".join(SCOPES),
         "code_challenge_method": "S256",
         "code_challenge": challenge,
@@ -219,7 +232,12 @@ class OAuthCallbackServer:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 parsed = urllib.parse.urlparse(self.path)
-                if parsed.path == "/login":
+                configured_path = urllib.parse.urlparse(get_spotify_redirect_uri()).path
+                allowed_paths = set(VALID_CALLBACK_PATHS)
+                if configured_path:
+                    allowed_paths.add(configured_path)
+                norm_path = parsed.path.rstrip("/") or "/"
+                if parsed.path in allowed_paths or norm_path in allowed_paths:
                     qs = urllib.parse.parse_qs(parsed.query)
                     supplied_state = qs.get("state", [""])[0]
                     if not outer.expected_state or not secrets.compare_digest(supplied_state, outer.expected_state):
@@ -275,13 +293,14 @@ class OAuthCallbackServer:
             except Exception as e:
                 logger.debug(f"Error closing OAuth server: {e}")
 
-def exchange_code_for_tokens(code: str, verifier: str, client_id: Optional[str] = None, redirect_uri: str = SPOTIFY_REDIRECT_URI) -> Optional[Dict[str, Any]]:
+def exchange_code_for_tokens(code: str, verifier: str, client_id: Optional[str] = None, redirect_uri: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Exchanges an authorization code for Spotify access & refresh tokens."""
     cid = (client_id.strip() if client_id and client_id.strip() else None) or get_spotify_client_id()
+    effective_redirect_uri = (redirect_uri.strip() if redirect_uri and redirect_uri.strip() else None) or get_spotify_redirect_uri(cid)
     data = urllib.parse.urlencode({
         "grant_type": "authorization_code",
         "code": code,
-        "redirect_uri": redirect_uri,
+        "redirect_uri": effective_redirect_uri,
         "client_id": cid,
         "code_verifier": verifier
     }).encode("utf-8")

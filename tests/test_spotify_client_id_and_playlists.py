@@ -54,13 +54,21 @@ class TestSpotifyClientIdAndPlaylists(unittest.TestCase):
         self.assertEqual(auth.get_saved_custom_client_id(), "session_id")
 
     def test_build_auth_url_custom_client_id(self):
+        # Default client ID uses /ncspot_login redirect URI
+        url_default, _ = auth.build_auth_url("test_verifier")
+        self.assertIn(f"client_id={auth.SPOTIFY_CLIENT_ID}", url_default)
+        self.assertIn("redirect_uri=http%3A%2F%2F127.0.0.1%3A8989%2Fncspot_login", url_default)
+
+        # Custom client ID uses /login redirect URI
         custom_id = "custom_client_id_abc"
         url, state = auth.build_auth_url("test_verifier", client_id=custom_id)
         self.assertIn(f"client_id={custom_id}", url)
+        self.assertIn("redirect_uri=http%3A%2F%2F127.0.0.1%3A8989%2Flogin", url)
 
         auth.save_spotify_client_id(custom_id)
         url_auto, _ = auth.build_auth_url("test_verifier")
         self.assertIn(f"client_id={custom_id}", url_auto)
+        self.assertIn("redirect_uri=http%3A%2F%2F127.0.0.1%3A8989%2Flogin", url_auto)
 
     def test_exchange_code_custom_client_id(self):
         custom_id = "custom_client_id_exchange"
@@ -71,6 +79,50 @@ class TestSpotifyClientIdAndPlaylists(unittest.TestCase):
             self.assertIsNotNone(tokens)
             self.assertEqual(tokens.get("client_id"), custom_id)
             self.assertEqual(tokens.get("access_token"), "tok123")
+            sent_req = mock_urlopen.call_args[0][0]
+            body = sent_req.data.decode("utf-8")
+            self.assertIn("redirect_uri=http%3A%2F%2F127.0.0.1%3A8989%2Flogin", body)
+
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            mock_resp = mock_urlopen.return_value.__enter__.return_value
+            mock_resp.read.return_value = b'{"access_token": "tok_def", "refresh_token": "ref_def", "expires_in": 3600}'
+            tokens_def = auth.exchange_code_for_tokens("test_code", "test_ver", client_id=auth.SPOTIFY_CLIENT_ID)
+            self.assertIsNotNone(tokens_def)
+            sent_req = mock_urlopen.call_args[0][0]
+            body = sent_req.data.decode("utf-8")
+            self.assertIn("redirect_uri=http%3A%2F%2F127.0.0.1%3A8989%2Fncspot_login", body)
+
+    def test_oauth_callback_server_accepts_login_and_ncspot_login(self):
+        import urllib.request
+        import socket
+        import threading
+
+        for callback_path in ("/login", "/ncspot_login"):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+
+            received = {}
+            done = threading.Event()
+
+            def _cb(code, err):
+                received["code"] = code
+                received["err"] = err
+                done.set()
+
+            srv = auth.OAuthCallbackServer(port=port)
+            srv.start(_cb, expected_state="valid_state_123")
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}{callback_path}?code=auth_code_ok&state=valid_state_123",
+                    timeout=5
+                ) as resp:
+                    self.assertEqual(resp.status, 200)
+                self.assertTrue(done.wait(timeout=2.0))
+                self.assertEqual(received.get("code"), "auth_code_ok")
+                self.assertIsNone(received.get("err"))
+            finally:
+                srv.stop()
 
     def test_refresh_token_custom_client_id(self):
         custom_id = "custom_client_id_refresh"

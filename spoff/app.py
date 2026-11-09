@@ -106,7 +106,8 @@ try:
         search_spotify_tracks, is_client_side_track, extract_spotify_playlist_id,
         fetch_liked_songs, merge_spotify_and_client_tracks, sync_playlist_tracks_to_spotify,
         apply_pending_unlikes, update_spotify_playlist_details,
-        get_spotify_client_id, get_saved_custom_client_id, save_spotify_client_id
+        get_spotify_client_id, get_saved_custom_client_id, save_spotify_client_id,
+        get_spotify_redirect_uri
     )
     from .lyrics import fetch_lyrics, get_active_lyric_index
     from .rtl import for_terminal, is_rtl_line
@@ -172,7 +173,8 @@ except ImportError:
         search_spotify_tracks, is_client_side_track, extract_spotify_playlist_id,
         fetch_liked_songs, merge_spotify_and_client_tracks, sync_playlist_tracks_to_spotify,
         apply_pending_unlikes, update_spotify_playlist_details,
-        get_spotify_client_id, get_saved_custom_client_id, save_spotify_client_id
+        get_spotify_client_id, get_saved_custom_client_id, save_spotify_client_id,
+        get_spotify_redirect_uri
     )
     from lyrics import fetch_lyrics, get_active_lyric_index
     from rtl import for_terminal, is_rtl_line
@@ -2829,7 +2831,8 @@ class SpotifyAuthModal(SafeModalScreen[Optional[str]]):
             )
             inst.display = True
             hint = self.query_one("#spotify-hint", Static)
-            hint.update("[dim]Listening on 127.0.0.1:8989/login  |  Esc: Cancel[/dim]")
+            listen_label = get_spotify_redirect_uri(self.effective_client_id).removeprefix("http://").removeprefix("https://")
+            hint.update(f"[dim]Listening on {escape(listen_label)}  |  Esc: Cancel[/dim]")
             hint.display = True
         except Exception:
             pass
