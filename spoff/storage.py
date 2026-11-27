@@ -768,6 +768,60 @@ def save_visualizer_color(color: str):
         logger.error(f"Error saving visualizer color: {e}")
         raise
 
+def get_saved_theme_mode() -> str:
+    """Retrieves active UI theme mode ('default' or 'dotfiles'), defaulting to 'default'."""
+    try:
+        cfg = load_config()
+        mode = cfg.get("theme_mode", "default")
+        if mode in ("default", "dotfiles"):
+            return mode
+    except Exception as e:
+        logger.error(f"Error reading theme mode: {e}")
+    return "default"
+
+@transactional
+def save_theme_mode(mode: str) -> None:
+    """Persists UI theme mode ('default' or 'dotfiles') to config."""
+    try:
+        cfg = load_config()
+        if mode in ("default", "dotfiles"):
+            cfg["theme_mode"] = mode
+            save_config(cfg)
+    except Exception as e:
+        logger.error(f"Error saving theme mode: {e}")
+        raise
+
+def get_search_history(max_items: int = 20) -> List[str]:
+    """Retrieves recent search queries (most recent first)."""
+    try:
+        cfg = load_config()
+        hist = cfg.get("search_history")
+        if isinstance(hist, list):
+            return [str(q).strip() for q in hist if isinstance(q, str) and q.strip()][:max_items]
+    except Exception as e:
+        logger.error(f"Error reading search history: {e}")
+    return []
+
+@transactional
+def add_search_history(query: str, max_items: int = 20) -> List[str]:
+    """Prepends a non-URL search query to search history, deduplicated case-insensitively."""
+    q = str(query or "").strip()
+    if not q or q.startswith(("http://", "https://", "spotify:")):
+        return get_search_history(max_items=max_items)
+    try:
+        cfg = load_config()
+        existing = cfg.get("search_history")
+        items = [str(x).strip() for x in existing if isinstance(x, str) and x.strip()] if isinstance(existing, list) else []
+        folded = q.casefold()
+        items = [q] + [x for x in items if x.casefold() != folded]
+        items = items[:max_items]
+        cfg["search_history"] = items
+        save_config(cfg)
+        return items
+    except Exception as e:
+        logger.error(f"Error saving search history: {e}")
+        return get_search_history(max_items=max_items)
+
 def get_saved_last_tab() -> Optional[str]:
     """Retrieves the last opened tab name from config ('search', 'playlist', 'liked', 'offline', 'lyrics')."""
     try:

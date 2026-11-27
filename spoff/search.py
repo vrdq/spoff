@@ -44,11 +44,9 @@ def live_search_tracks(query: str, limit: int = 25) -> List[Dict[str, Any]]:
     if not query.strip():
         return []
 
-    # Fast path: use ytmusicapi
+    # Fast path: search_ytmusic_tracks already includes yt-dlp fallback if ytmusicapi fails
     if search_ytmusic_tracks:
-        res = search_ytmusic_tracks(query, limit=limit)
-        if res:
-            return res
+        return search_ytmusic_tracks(query, limit=limit)
 
     ydl_opts = {
         "extract_flat": True,
@@ -301,5 +299,48 @@ def resolve_direct_track_url(query: str) -> Optional[Dict[str, Any]]:
                     }
         except Exception as e:
             logger.debug(f"Generic URL extract failed for {raw_query}: {e}")
+
+    return None
+
+
+def resolve_collection_url(query: str) -> Optional[Dict[str, Any]]:
+    """Resolves a Spotify or YouTube Music playlist/album URL into a collection dict with tracks."""
+    raw = (query or "").strip()
+    if not raw:
+        return None
+
+    try:
+        from .spotify import parse_spotify_url, fetch_spotify_playlist, fetch_spotify_album
+    except ImportError:
+        from spotify import parse_spotify_url, fetch_spotify_playlist, fetch_spotify_album  # type: ignore
+
+    sp = parse_spotify_url(raw)
+    if sp:
+        kind, sp_id = sp
+        if kind == "playlist":
+            data = fetch_spotify_playlist(sp_id)
+            if data and data.get("tracks"):
+                return {"kind": "Spotify playlist", "name": data.get("name") or "Spotify Playlist", "tracks": data["tracks"]}
+        elif kind == "album":
+            data = fetch_spotify_album(sp_id)
+            if data and data.get("tracks"):
+                return {"kind": "Spotify album", "name": data.get("name") or "Spotify Album", "tracks": data["tracks"]}
+
+    try:
+        from .ytmusic import parse_ytmusic_url, fetch_ytmusic_playlist, fetch_ytmusic_album
+    except ImportError:
+        from ytmusic import parse_ytmusic_url, fetch_ytmusic_playlist, fetch_ytmusic_album  # type: ignore
+
+    yt = parse_ytmusic_url(raw)
+    if yt:
+        kind, yt_id = yt
+        if kind == "playlist":
+            data = fetch_ytmusic_playlist(yt_id)
+            if data and data.get("tracks"):
+                return {"kind": "YouTube Music playlist", "name": data.get("name") or "YouTube Playlist", "tracks": data["tracks"]}
+        elif kind == "album":
+            data = fetch_ytmusic_album(yt_id)
+            if data and data.get("tracks"):
+                return {"kind": "YouTube Music album", "name": data.get("name") or "YouTube Album", "tracks": data["tracks"]}
 
     return None

@@ -135,11 +135,29 @@ def signed_in_playback_available() -> bool:
     return bool(_js_runtimes())
 
 
-def _restricted_mode(exc: BaseException) -> bool:
-    # On www.youtube.com links YouTube reports Restricted Mode blocks as a plain
-    # "Video unavailable"; signed out, the same song usually plays.
+def _should_retry_signed_out(exc: BaseException) -> bool:
+    """Whether a signed-in yt-dlp failure should be retried signed out.
+
+    YouTube's signed-in web/music clients frequently reject official tracks
+    with Restricted Mode, Video unavailable, PO-token / SABR 'Requested format
+    is not available', or HTTP 403 errors even when the exact same video plays
+    cleanly signed out.
+    """
     text = str(exc)
-    return "Restricted Mode" in text or "Video unavailable" in text
+    if any(marker in text for marker in (
+        "Restricted Mode",
+        "Video unavailable",
+        "Requested format is not available",
+        "format is not available",
+        "Sign in to confirm",
+        "PO Token",
+        "HTTP Error 403",
+    )):
+        return True
+    return isinstance(exc, (yt_dlp.utils.DownloadError, yt_dlp.utils.ExtractorError))
+
+
+_restricted_mode = _should_retry_signed_out
 
 
 def _for_login(url: str) -> str:
@@ -314,17 +332,21 @@ def search_and_resolve_stream(track_title: str, artist: str, direct_url: Optiona
     try:
         with yt_dlp.YoutubeDL(cast(Any, get_base_ydl_opts())) as ydl:
             item = None
+            used_signed_out_fallback = False
             for query, identity_verified in queries:
                 try:
                     try:
                         res = ydl.extract_info(_for_login(query), download=False)
+                        used_signed_out_fallback = False
                     except Exception as exc:
-                        # The signed-in account can have Restricted Mode (locked on
-                        # for teen accounts); play those songs signed out instead.
-                        if not (_youtube_login and _restricted_mode(exc)):
+                        # Signed-in requests can hit Restricted Mode or SABR/PO-token
+                        # "Requested format is not available"; retry signed out.
+                        if not (_youtube_login and _should_retry_signed_out(exc)):
                             raise
+                        logger.info("Signed-in extraction failed for %s (%s); retrying signed out", query, exc)
                         with yt_dlp.YoutubeDL(cast(Any, get_base_ydl_opts(use_login=False))) as plain:
                             res = plain.extract_info(query, download=False)
+                        used_signed_out_fallback = True
                     if not res:
                         continue
                     entries = res.get("entries")
@@ -371,7 +393,8 @@ def search_and_resolve_stream(track_title: str, artist: str, direct_url: Optiona
                 "duration": item.get("duration", 0),
                 "webpage_url": item.get("webpage_url"),
                 "thumbnail": item.get("thumbnail"),
-                "ext": item.get("ext", "m4a")
+                "ext": item.get("ext", "m4a"),
+                "signed_out_fallback": used_signed_out_fallback,
             }
             with _stream_cache_lock:
                 if len(_stream_cache) > 500:
@@ -409,14 +432,24 @@ def _run_download_process(
             "overwrites": True,
         }
         try:
-            try:
-                with yt_dlp.YoutubeDL(cast(Any, get_base_ydl_opts(download_opts))) as ydl:
-                    failed = ydl.download([_for_login(query)]) != 0
-            except Exception as exc:
-                if not (_youtube_login and _restricted_mode(exc)):
-                    raise
+            if resolved.get("signed_out_fallback"):
                 with yt_dlp.YoutubeDL(cast(Any, get_base_ydl_opts(download_opts, use_login=False))) as plain:
                     failed = plain.download([query]) != 0
+            else:
+                try:
+                    with yt_dlp.YoutubeDL(cast(Any, get_base_ydl_opts(download_opts))) as ydl:
+                        failed = ydl.download([_for_login(query)]) != 0
+                except Exception as exc:
+                    if not (_youtube_login and _should_retry_signed_out(exc)):
+                        raise
+                    logger.info("Signed-in download failed for %s (%s); retrying signed out", query, exc)
+                    with yt_dlp.YoutubeDL(cast(Any, get_base_ydl_opts(download_opts, use_login=False))) as plain:
+                        failed = plain.download([query]) != 0
+                else:
+                    if failed and _youtube_login:
+                        logger.info("Signed-in download returned non-zero for %s; retrying signed out", query)
+                        with yt_dlp.YoutubeDL(cast(Any, get_base_ydl_opts(download_opts, use_login=False))) as plain:
+                            failed = plain.download([query]) != 0
             if failed:
                 invalidate_stream_cache(title, artist, direct_url=direct_url)
                 raise RuntimeError("Audio download failed")

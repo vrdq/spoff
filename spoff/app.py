@@ -68,6 +68,8 @@ try:
         get_saved_volume, save_volume, get_saved_sidebar_width, save_sidebar_width,
         get_saved_advanced_mode, save_advanced_mode, get_saved_search_engine, save_search_engine,
         get_saved_transparency, save_transparency, get_saved_transparency_opacity, save_transparency_opacity,
+        get_saved_theme_mode, save_theme_mode,
+        get_search_history, add_search_history,
         get_saved_instant_search, save_instant_search,
         get_saved_auto_update, save_auto_update,
         get_saved_notifications_enabled, save_notifications_enabled,
@@ -89,7 +91,8 @@ try:
         update_playlist_details, is_low_quality_cache
     )
     from .streamer import set_youtube_login, signed_in_playback_available, is_on_youtube, search_and_resolve_stream, download_track_to_cache, invalidate_stream_cache, cached_audio_matches_duration
-    from .search import live_search_tracks, resolve_direct_track_url
+    from .search import live_search_tracks, resolve_direct_track_url, resolve_collection_url, get_search_suggestions
+    from .theme import DEFAULT_PALETTE, ThemePalette, get_palette, to_textual_theme
     from .player import MPVController
     from .eq import (
         FilterType, BUILTIN_PRESETS,
@@ -135,6 +138,8 @@ except ImportError:
         get_saved_volume, save_volume, get_saved_sidebar_width, save_sidebar_width,
         get_saved_advanced_mode, save_advanced_mode, get_saved_search_engine, save_search_engine,
         get_saved_transparency, save_transparency, get_saved_transparency_opacity, save_transparency_opacity,
+        get_saved_theme_mode, save_theme_mode,
+        get_search_history, add_search_history,
         get_saved_instant_search, save_instant_search,
         get_saved_auto_update, save_auto_update,
         get_saved_notifications_enabled, save_notifications_enabled,
@@ -156,7 +161,8 @@ except ImportError:
         update_playlist_details, is_low_quality_cache
     )
     from streamer import set_youtube_login, signed_in_playback_available, is_on_youtube, search_and_resolve_stream, download_track_to_cache, invalidate_stream_cache, cached_audio_matches_duration
-    from search import live_search_tracks, resolve_direct_track_url
+    from search import live_search_tracks, resolve_direct_track_url, resolve_collection_url, get_search_suggestions
+    from theme import DEFAULT_PALETTE, ThemePalette, get_palette, to_textual_theme  # type: ignore
     from player import MPVController
     from eq import (
         FilterType, BUILTIN_PRESETS,
@@ -838,6 +844,13 @@ class TransparencyToggle(Static):
         if isinstance(self.screen, SettingsModal):
             self.screen.toggle_transparency()
 
+class ThemeModeToggle(Static):
+    can_focus = True
+
+    def on_click(self) -> None:
+        if isinstance(self.screen, SettingsModal):
+            self.screen.toggle_theme_mode()
+
 class InstantSearchToggle(Static):
     can_focus = True
 
@@ -1081,6 +1094,7 @@ class SettingsModal(SafeModalScreen[None]):
                 yield SongSourceToggle(id="song-source-toggle", classes="setting-toggle-item")
                 yield AlbumColumnToggle(id="album-column-toggle", classes="setting-toggle-item")
                 yield TransparencyToggle(id="transparency-toggle", classes="setting-toggle-item")
+                yield ThemeModeToggle(id="theme-mode-toggle", classes="setting-toggle-item")
                 yield Static("Search & updates", classes="settings-section")
                 yield SearchEngineToggle(id="engine-toggle", classes="setting-toggle-item")
                 yield InstantSearchToggle(id="instant-search-toggle", classes="setting-toggle-item")
@@ -1172,6 +1186,11 @@ class SettingsModal(SafeModalScreen[None]):
             op_pct = int(round(getattr(app, "transparency_opacity", 0.85) * 100))
             self.query_one("#transparency-toggle", Static).update(
                 self._row("Transparent background", f"on · {op_pct}%" if trans else "off", on=trans))
+            t_mode = getattr(app, "theme_mode", "default")
+            pal = getattr(app, "palette", DEFAULT_PALETTE)
+            t_label = f"dotfiles · {pal.source}" if t_mode == "dotfiles" else "default"
+            self.query_one("#theme-mode-toggle", Static).update(
+                self._row("Theme", t_label, on=True if t_mode == "dotfiles" else None))
 
             engine = "Spotify" if getattr(app, "search_engine", "ytmusic") == "spotify" else "YouTube Music"
             self.query_one("#engine-toggle", Static).update(self._row("Search with", engine))
@@ -1270,6 +1289,13 @@ class SettingsModal(SafeModalScreen[None]):
         self.update_toggle_ui()
         state_text = "enabled" if new_state else "disabled"
         self.query_one("#settings-status-line", Static).update(f"UI Transparency: {state_text}")
+
+    def toggle_theme_mode(self) -> None:
+        new_mode = self.spoff_app.toggle_theme_mode()
+        self.update_toggle_ui()
+        pal = getattr(self.spoff_app, "palette", DEFAULT_PALETTE)
+        msg = f"Theme: adapting to dotfiles ({pal.source})" if new_mode == "dotfiles" else "Theme: Default monochrome"
+        self.query_one("#settings-status-line", Static).update(msg)
 
     def toggle_instant_search(self) -> None:
         new_state = self.spoff_app.toggle_instant_search()
@@ -1422,6 +1448,7 @@ class SettingsModal(SafeModalScreen[None]):
             "song-source-toggle",
             "album-column-toggle",
             "transparency-toggle",
+            "theme-mode-toggle",
             "engine-toggle",
             "instant-search-toggle",
             "auto-update-toggle",
@@ -1456,6 +1483,8 @@ class SettingsModal(SafeModalScreen[None]):
             self.toggle_album_column()
         elif focused_id == "transparency-toggle":
             self.toggle_transparency()
+        elif focused_id == "theme-mode-toggle":
+            self.toggle_theme_mode()
         elif focused_id == "instant-search-toggle":
             self.toggle_instant_search()
         elif focused_id == "auto-update-toggle":
@@ -1497,7 +1526,7 @@ class SettingsModal(SafeModalScreen[None]):
 
     def on_key(self, event: events.Key) -> None:
         table = self.query_one("#settings-table", DataTable)
-        toggle_ids = ["adv-mode-toggle", "notifications-toggle", "song-source-toggle", "album-column-toggle", "transparency-toggle", "engine-toggle", "instant-search-toggle", "auto-update-toggle", "vis-toggle", "vis-style-toggle", "vis-color-toggle", "spotify-audio-toggle", "loudness-toggle", "eq-settings-nav-toggle", "youtube-account-toggle", "ytmusic-sync-toggle"]
+        toggle_ids = ["adv-mode-toggle", "notifications-toggle", "song-source-toggle", "album-column-toggle", "transparency-toggle", "theme-mode-toggle", "engine-toggle", "instant-search-toggle", "auto-update-toggle", "vis-toggle", "vis-style-toggle", "vis-color-toggle", "spotify-audio-toggle", "loudness-toggle", "eq-settings-nav-toggle", "youtube-account-toggle", "ytmusic-sync-toggle"]
         focused_id = self.focused.id if self.focused else None
 
         if focused_id in toggle_ids:
@@ -1527,6 +1556,8 @@ class SettingsModal(SafeModalScreen[None]):
                     self.toggle_album_column()
                 elif focused_id == "transparency-toggle":
                     self.toggle_transparency()
+                elif focused_id == "theme-mode-toggle":
+                    self.toggle_theme_mode()
                 elif focused_id == "instant-search-toggle":
                     self.toggle_instant_search()
                 elif focused_id == "auto-update-toggle":
@@ -2477,12 +2508,37 @@ class FilterTracksModal(SafeModalScreen[Optional[int]]):
         table.clear()
         self.matching_indices = []
         q = query.strip().casefold()
+        tokens = [tok for tok in q.split() if tok]
+        scored: List[Tuple[int, int, Dict[str, Any]]] = []
         for idx, t in enumerate(self.tracks):
             title = str(t.get("title") or "")
             artist = str(t.get("artist") or "")
-            if not q or q in title.casefold() or q in artist.casefold():
-                self.matching_indices.append(idx)
-                table.add_row(f"[bold #e5c07b]#{idx + 1:2d}[/]  [bold #ffffff]{escape(title)}[/]  [dim #abb2bf]— {escape(artist)}[/]", key=str(idx))
+            album = str(t.get("album") or "")
+            if not tokens:
+                scored.append((0, idx, t))
+                continue
+            t_low = title.casefold()
+            a_low = artist.casefold()
+            combined = f"{t_low} {a_low} {album.casefold()}"
+            if q == t_low or q == a_low:
+                scored.append((0, idx, t))
+            elif t_low.startswith(q) or a_low.startswith(q):
+                scored.append((1, idx, t))
+            elif q in t_low or q in a_low:
+                scored.append((2, idx, t))
+            elif all(tok in combined for tok in tokens):
+                scored.append((3, idx, t))
+            else:
+                # Subsequence fallback for quick typos / initials
+                it = iter(combined)
+                if len(q) >= 3 and all(ch in it for ch in q.replace(" ", "")):
+                    scored.append((4, idx, t))
+        scored.sort(key=lambda item: (item[0], item[1]))
+        for _, idx, t in scored:
+            title = str(t.get("title") or "")
+            artist = str(t.get("artist") or "")
+            self.matching_indices.append(idx)
+            table.add_row(f"[bold #e5c07b]#{idx + 1:2d}[/]  [bold #ffffff]{escape(title)}[/]  [dim #abb2bf]— {escape(artist)}[/]", key=str(idx))
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "filter-input":
@@ -4241,7 +4297,7 @@ class SpoffTUI(App):
 
     Screen {
         background: ansi_default;
-        color: #e2e2e2;
+        color: $spoff-fg;
         layout: vertical;
     }
 
@@ -4250,14 +4306,14 @@ class SpoffTUI(App):
         height: 3;
         dock: top;
         background: transparent;
-        border-bottom: solid #262626;
+        border-bottom: solid $spoff-border;
         padding: 1 2 0 2;
         align: left middle;
     }
 
     #nav-bar {
         width: 1fr;
-        color: #555555;
+        color: $spoff-fg-dim;
     }
 
     /* MAIN TWO-COLUMN SPLIT */
@@ -4275,7 +4331,7 @@ class SpoffTUI(App):
 
     .pane-title {
         height: 1;
-        color: #767676;
+        color: $spoff-accent-dim;
         text-style: bold;
         margin-bottom: 1;
     }
@@ -4287,7 +4343,7 @@ class SpoffTUI(App):
 
     DataTable > .datatable--header {
         background: transparent;
-        color: #767676;
+        color: $spoff-accent-dim;
         text-style: bold;
     }
 
@@ -4298,41 +4354,41 @@ class SpoffTUI(App):
     DataTable:focus > .datatable--header {
         background: transparent;
         background-tint: transparent;
-        color: #767676;
+        color: $spoff-accent-dim;
         text-style: bold;
     }
 
     DataTable > .datatable--even-row,
     DataTable > .datatable--odd-row {
         background: transparent;
-        color: #888888;
+        color: $spoff-fg-muted;
     }
 
     DataTable > .datatable--cursor {
-        background: #1c1c1c;
-        color: #cccccc;
+        background: $spoff-surface;
+        color: $spoff-fg;
         text-style: bold;
     }
 
     DataTable:focus > .datatable--cursor {
-        background: #262626;
-        color: #ffffff;
+        background: $spoff-surface-alt;
+        color: $spoff-fg-bright;
         text-style: bold;
     }
 
     #side-table > .datatable--cursor {
-        background: #1c1c1c;
-        color: #cccccc;
+        background: $spoff-surface;
+        color: $spoff-fg;
     }
 
     #side-table:focus > .datatable--cursor {
-        background: #262626;
-        color: #ffffff;
+        background: $spoff-surface-alt;
+        color: $spoff-fg-bright;
     }
 
     #side-table > .datatable--hover {
         background: transparent;
-        color: #ffffff;
+        color: $spoff-fg-bright;
     }
 
     DataTable > .datatable--hover {
@@ -4341,12 +4397,12 @@ class SpoffTUI(App):
 
     DataTable > .datatable--header-hover {
         background: transparent;
-        color: #e2e2e2;
+        color: $spoff-fg;
     }
 
     DataTable > .datatable--fixed {
         background: transparent;
-        color: #767676;
+        color: $spoff-fg-dim;
     }
 
     #side-table {
@@ -4357,7 +4413,7 @@ class SpoffTUI(App):
 
     #sidebar-hint {
         height: auto;
-        color: #929292;
+        color: $spoff-fg-muted;
         margin-top: 1;
     }
 
@@ -4369,8 +4425,8 @@ class SpoffTUI(App):
 
     .action-input {
         background: transparent;
-        border: solid #2a2a2a;
-        color: #e2e2e2;
+        border: solid $spoff-border;
+        color: $spoff-fg;
         height: 3;
         margin-bottom: 1;
         padding: 0 1;
@@ -4379,7 +4435,7 @@ class SpoffTUI(App):
     }
 
     .action-input:focus {
-        border: solid #767676;
+        border: solid $spoff-border-focus;
     }
 
     #search-header-row {
@@ -4405,7 +4461,27 @@ class SpoffTUI(App):
     }
 
     #engine-selector-pill:hover {
-        color: #ffffff;
+        color: $spoff-fg-bright;
+    }
+
+    #search-suggestions {
+        display: none;
+        height: auto;
+        max-height: 7;
+        border: solid $spoff-border;
+        background: $spoff-surface;
+        margin-bottom: 1;
+        padding: 0 1;
+    }
+
+    #search-suggestions:focus {
+        border: solid $spoff-border-focus;
+    }
+
+    #search-suggestions > .datatable--cursor {
+        background: $spoff-surface-alt;
+        color: $spoff-fg-bright;
+        text-style: bold;
     }
 
     #deck-stats-pill {
@@ -4420,14 +4496,14 @@ class SpoffTUI(App):
     }
 
     #track-table > .datatable--cursor {
-        background: #1c1c1c;
-        color: #cccccc;
+        background: $spoff-surface;
+        color: $spoff-fg;
         text-style: bold;
     }
 
     #track-table:focus > .datatable--cursor {
-        background: #262626;
-        color: #ffffff;
+        background: $spoff-surface-alt;
+        color: $spoff-fg-bright;
         text-style: bold;
     }
 
@@ -4439,7 +4515,7 @@ class SpoffTUI(App):
     #lyrics-header {
         height: 1;
         margin-bottom: 1;
-        color: #767676;
+        color: $spoff-fg-muted;
     }
 
     #lyrics-table {
@@ -4449,14 +4525,14 @@ class SpoffTUI(App):
     }
 
     #lyrics-table > .datatable--cursor {
-        background: #1c1c1c;
-        color: #cccccc;
+        background: $spoff-surface;
+        color: $spoff-fg;
         text-style: bold;
     }
 
     #lyrics-table:focus > .datatable--cursor {
-        background: #262626;
-        color: #ffffff;
+        background: $spoff-surface-alt;
+        color: $spoff-fg-bright;
         text-style: bold;
     }
 
@@ -4470,12 +4546,12 @@ class SpoffTUI(App):
         dock: bottom;
         height: 5;
         background: transparent;
-        border-top: solid #262626;
+        border-top: solid $spoff-border;
         padding: 0 2;
     }
 
     #player-deck:focus-within {
-        border-top: solid #383838;
+        border-top: solid $spoff-border-focus;
     }
 
     /* MODAL: ADD TO PLAYLIST */
@@ -5792,7 +5868,15 @@ class SpoffTUI(App):
         self.search_engine: str = get_saved_search_engine()
         self.transparency: bool = get_saved_transparency()
         self.transparency_opacity: float = get_saved_transparency_opacity()
+        self.theme_mode: str = get_saved_theme_mode()
+        self.palette: ThemePalette = get_palette(self.theme_mode)
+        self._suggest_timer: Optional[threading.Timer] = None
+        self._suggest_req_id: int = 0
+        self._suggestions_items: List[str] = []
         self.ansi_color = True
+        self.register_theme(to_textual_theme(DEFAULT_PALETTE, "spoff-default"))
+        self.register_theme(to_textual_theme(self.palette, "spoff-dotfiles"))
+        self.theme = "spoff-dotfiles" if self.theme_mode == "dotfiles" else "spoff-default"
         self.instant_search: bool = get_saved_instant_search()
         self.auto_update: bool = get_saved_auto_update()
         if notifications_enabled is not None:
@@ -5902,9 +5986,39 @@ class SpoffTUI(App):
                     pass
         return self.notifications_enabled
 
+    def toggle_theme_mode(self) -> str:
+        self.theme_mode = "dotfiles" if self.theme_mode != "dotfiles" else "default"
+        save_theme_mode(self.theme_mode)
+        self.apply_theme()
+        return self.theme_mode
+
+    def set_theme_mode(self, mode: str) -> None:
+        self.theme_mode = "dotfiles" if mode == "dotfiles" else "default"
+        save_theme_mode(self.theme_mode)
+        self.apply_theme()
+
+    def apply_theme(self) -> None:
+        self.palette = get_palette(self.theme_mode)
+        theme_name = "spoff-dotfiles" if self.theme_mode == "dotfiles" else "spoff-default"
+        try:
+            self.register_theme(to_textual_theme(self.palette, theme_name))
+            self.theme = theme_name
+        except Exception:
+            logger.debug("Could not apply Textual theme %s", theme_name, exc_info=True)
+        self.apply_transparency()
+        self._update_nav_bar()
+        self.update_spotify_pill()
+        self.update_settings_pill()
+        self.update_engine_pill()
+        try:
+            self.refresh(layout=True)
+        except Exception:
+            pass
+
     def apply_transparency(self) -> None:
         self.ansi_color = True
-        bg_val = "ansi_default" if self.transparency else "#121212"
+        pal = getattr(self, "palette", DEFAULT_PALETTE)
+        bg_val = "ansi_default" if self.transparency else pal.bg
         self.styles.background = bg_val
         self.set_class(self.transparency, "transparent-mode")
         try:
@@ -5948,12 +6062,14 @@ class SpoffTUI(App):
         try:
             pill = self.query_one("#engine-selector-pill", SearchEnginePill)
             s_box = self.query_one("#search-box", Input)
+            pal = getattr(self, "palette", DEFAULT_PALETTE)
+            c = pal.accent if getattr(self, "theme_mode", "default") == "dotfiles" else pal.fg_muted
             if self.search_engine == "spotify":
-                pill.update("[#888888]Spotify[/]")
-                s_box.placeholder = "Search Spotify (artists, tracks)..."
+                pill.update(f"[{c}]Spotify[/]")
+                s_box.placeholder = "Search Spotify or paste link..."
             else:
-                pill.update("[#888888]YouTube Music[/]")
-                s_box.placeholder = "Search YouTube Music (artists, tracks)..."
+                pill.update(f"[{c}]YouTube Music[/]")
+                s_box.placeholder = "Search YouTube Music or paste link..."
         except Exception:
             pass
 
@@ -6185,9 +6301,14 @@ class SpoffTUI(App):
                     if any(w in msg.lower() for w in ("403", "modify", "permission", "scope", "forbidden", "not owner")):
                         self.call_from_thread(self.notify_user, f"Spotify: {msg}")
 
+        if getattr(self, "_shutting_down", False):
+            return None
         jobs = getattr(self, "_spotify_jobs", None)
         if jobs is not None:
-            fut = jobs.submit(fn, *args, **kwargs)
+            try:
+                fut = jobs.submit(fn, *args, **kwargs)
+            except RuntimeError:
+                return None
             def _on_done(f):
                 try:
                     res = f.result()
@@ -6289,8 +6410,9 @@ class SpoffTUI(App):
 
             with Vertical(id="content-pane"):
                 with Horizontal(id="search-header-row"):
-                    yield Input(placeholder="Search YouTube Music...", id="search-box", classes="action-input")
+                    yield Input(placeholder="Search YouTube Music or paste link...", id="search-box", classes="action-input")
                     yield SearchEnginePill("", id="engine-selector-pill")
+                yield DataTable(id="search-suggestions", cursor_type="row", show_header=False)
                 yield DataTable(id="track-table", cursor_type="row", show_header=True)
                 with Vertical(id="lyrics-pane"):
                     yield Static("", id="lyrics-header")
@@ -6320,7 +6442,13 @@ class SpoffTUI(App):
             pass
         self.player.start_mpv()
         self.player.set_volume(self.volume)
-        self.apply_transparency()
+        self.apply_theme()
+        try:
+            sug = self.query_one("#search-suggestions", DataTable)
+            sug.cursor_foreground_priority = "renderable"
+            sug.add_column("Suggestion")
+        except Exception:
+            pass
         saved_sidebar_w = get_saved_sidebar_width()
         self.query_one("#sidebar").styles.width = saved_sidebar_w
         try:
@@ -6993,13 +7121,24 @@ class SpoffTUI(App):
 
         # 2. Input widget handling: type text, leave on down/tab, unfocus on escape, submit on enter/return
         if isinstance(self.focused, Input):
+            if self.focused.id == "search-box" and key_matches(event.key, getattr(event, "character", None), self.keybindings.get("switch_engine", "ctrl+e")):
+                self.action_switch_engine()
+                event.prevent_default()
+                event.stop()
+                return
             if event.key in ("enter", "return", "ctrl+m"):
+                self._hide_search_suggestions()
                 self.focused.post_message(Input.Submitted(self.focused, self.focused.value))
                 event.prevent_default()
                 event.stop()
                 return
             elif event.key in ("down", "tab"):
                 if self.focused.id == "search-box":
+                    if event.key == "down" and self._focus_search_suggestions():
+                        event.prevent_default()
+                        event.stop()
+                        return
+                    self._hide_search_suggestions()
                     self.query_one("#track-table", DataTable).focus()
                     event.prevent_default()
                     event.stop()
@@ -7011,6 +7150,7 @@ class SpoffTUI(App):
                     return
             elif event.key in ("shift+tab", "backtab"):
                 if self.focused.id == "search-box":
+                    self._hide_search_suggestions()
                     self.query_one("#side-table", DataTable).focus()
                     event.prevent_default()
                     event.stop()
@@ -7021,16 +7161,50 @@ class SpoffTUI(App):
                     event.stop()
                     return
             elif event.key == "left" and self.focused.id == "search-box" and not self.focused.value.strip():
+                self._hide_search_suggestions()
                 self.action_focus_sidebar()
                 event.prevent_default()
                 event.stop()
                 return
             elif event.key == "escape":
+                if self.focused.id == "search-box" and self._suggestions_visible():
+                    self._hide_search_suggestions()
+                    event.prevent_default()
+                    event.stop()
+                    return
                 self.action_clear_or_unfocus()
                 event.prevent_default()
                 event.stop()
                 return
             return
+
+        # 2b. Search suggestions dropdown navigation
+        if self.focused and self.focused.id == "search-suggestions":
+            sug = self.query_one("#search-suggestions", DataTable)
+            if event.key in ("enter", "return", "ctrl+m"):
+                self._accept_search_suggestion(sug.cursor_row)
+                event.prevent_default()
+                event.stop()
+                return
+            elif event.key == "escape":
+                self._hide_search_suggestions()
+                self.query_one("#search-box", Input).focus()
+                event.prevent_default()
+                event.stop()
+                return
+            elif event.key == "up" or key_matches(event.key, getattr(event, "character", None), self.keybindings.get("cursor_up", "k")):
+                if sug.row_count == 0 or sug.cursor_row == 0:
+                    self.query_one("#search-box", Input).focus()
+                    event.prevent_default()
+                    event.stop()
+                    return
+            elif event.key == "down" or key_matches(event.key, getattr(event, "character", None), self.keybindings.get("cursor_down", "j")):
+                if sug.row_count > 0 and sug.cursor_row == sug.row_count - 1:
+                    self._hide_search_suggestions()
+                    self.query_one("#track-table", DataTable).focus()
+                    event.prevent_default()
+                    event.stop()
+                    return
 
         # 3. ScrubBar mode handling
         if isinstance(self.focused, ScrubBar):
@@ -7284,6 +7458,8 @@ class SpoffTUI(App):
         lyrics_table = self.query_one("#lyrics-table", DataTable)
 
         search_row.display = (view == "search")
+        if view != "search":
+            self._hide_search_suggestions()
         track_table.display = (view != "lyrics")
         lyrics_pane.display = (view == "lyrics")
 
@@ -7388,6 +7564,9 @@ class SpoffTUI(App):
             ("modded", "nav_modded", "Modded"),
         ]
         parts = []
+        pal = getattr(self, "palette", DEFAULT_PALETTE)
+        active_col = pal.accent if getattr(self, "theme_mode", "default") == "dotfiles" else pal.fg_bright
+        inactive_col = pal.fg_dim
         for mode, act_id, label in tabs:
             if self.advanced_mode:
                 display_label = label
@@ -7395,9 +7574,9 @@ class SpoffTUI(App):
                 k = format_key_display(self.keybindings.get(act_id, ""))
                 display_label = f"\\[{k}] {label}"
             if mode == self.active_tab:
-                parts.append(f"[bold #ffffff]{display_label}[/]")
+                parts.append(f"[bold {active_col}]{display_label}[/]")
             else:
-                parts.append(f"[#555555]{display_label}[/]")
+                parts.append(f"[{inactive_col}]{display_label}[/]")
         try:
             self.query_one("#nav-bar", Static).update("   ".join(parts))
         except Exception:
@@ -7582,7 +7761,15 @@ class SpoffTUI(App):
 
     def action_focus_search(self):
         self.switch_view("search")
-        self.query_one("#search-box", Input).focus()
+        s_box = self.query_one("#search-box", Input)
+        s_box.focus()
+        try:
+            if s_box.value:
+                s_box.select_all()
+            else:
+                self._show_search_history_suggestions()
+        except Exception:
+            pass
 
     def action_find_in_view(self):
         if isinstance(self.focused, Input):
@@ -8180,16 +8367,18 @@ class SpoffTUI(App):
     def update_spotify_pill(self):
         try:
             pill = self.query_one("#spotify-pill", Static)
+            pal = getattr(self, "palette", DEFAULT_PALETTE)
             k = format_key_display(self.keybindings.get("open_spotify_auth", "L"))
-            pill.update("[#555555]Spotify[/]" if self.advanced_mode else f"[#555555]{k}: Spotify[/]")
+            pill.update(f"[{pal.fg_dim}]Spotify[/]" if self.advanced_mode else f"[{pal.fg_dim}]{k}: Spotify[/]")
         except Exception:
             pass
 
     def update_settings_pill(self):
         try:
             pill = self.query_one("#settings-pill", Static)
+            pal = getattr(self, "palette", DEFAULT_PALETTE)
             k = format_key_display(self.keybindings.get("open_settings", ","))
-            pill.update("[#555555]Settings[/]" if self.advanced_mode else f"[#555555]{k}: Settings[/]")
+            pill.update(f"[{pal.fg_dim}]Settings[/]" if self.advanced_mode else f"[{pal.fg_dim}]{k}: Settings[/]")
         except Exception:
             pass
 
@@ -10290,7 +10479,139 @@ class SpoffTUI(App):
                                 logger.debug(f"Failed to sync newly created playlist '{u}' to Spotify: {e}")
                         self._submit_spotify_job(_bg_create_pl)
 
+    def _suggestions_visible(self) -> bool:
+        try:
+            sug = self.query_one("#search-suggestions", DataTable)
+            return bool(sug.display and sug.row_count > 0)
+        except Exception:
+            return False
+
+    def _hide_search_suggestions(self) -> None:
+        timer = getattr(self, "_suggest_timer", None)
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+            self._suggest_timer = None
+        self._suggestions_items = []
+        try:
+            sug = self.query_one("#search-suggestions", DataTable)
+            sug.display = False
+            sug.clear()
+        except Exception:
+            pass
+
+    def _focus_search_suggestions(self) -> bool:
+        try:
+            sug = self.query_one("#search-suggestions", DataTable)
+            if sug.display and sug.row_count > 0:
+                sug.focus()
+                sug.move_cursor(row=0)
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _render_search_suggestions(self, items: List[str], is_history: bool = False) -> None:
+        try:
+            if self.active_tab != "search":
+                self._hide_search_suggestions()
+                return
+            s_box = self.query_one("#search-box", Input)
+            if self.focused not in (s_box, self.query_one("#search-suggestions", DataTable)):
+                self._hide_search_suggestions()
+                return
+            sug = self.query_one("#search-suggestions", DataTable)
+            sug.clear()
+            self._suggestions_items = list(items[:6])
+            if not self._suggestions_items:
+                sug.display = False
+                return
+            pal = getattr(self, "palette", DEFAULT_PALETTE)
+            prefix = f"[{pal.fg_dim}]↺[/]  " if is_history else f"[{pal.fg_dim}]›[/]  "
+            for idx, text in enumerate(self._suggestions_items):
+                sug.add_row(f"{prefix}{escape(text)}", key=str(idx))
+            sug.display = True
+        except Exception:
+            pass
+
+    def _show_search_history_suggestions(self) -> None:
+        history = get_search_history(max_items=6)
+        if history:
+            self._render_search_suggestions(history, is_history=True)
+        else:
+            self._hide_search_suggestions()
+
+    def _accept_search_suggestion(self, row_idx: Optional[int]) -> None:
+        items = getattr(self, "_suggestions_items", [])
+        if row_idx is None or not (0 <= row_idx < len(items)):
+            self._hide_search_suggestions()
+            return
+        chosen = items[row_idx]
+        self._hide_search_suggestions()
+        try:
+            s_box = self.query_one("#search-box", Input)
+            self._suppress_suggest_once = True
+            s_box.value = chosen
+        except Exception:
+            pass
+        self.do_search(chosen)
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "search-box":
+            return
+        if getattr(self, "_suppress_suggest_once", False):
+            self._suppress_suggest_once = False
+            return
+        q = event.value.strip()
+        timer = getattr(self, "_suggest_timer", None)
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+            self._suggest_timer = None
+        if not q:
+            self._show_search_history_suggestions()
+            return
+        if q.startswith(("http://", "https://", "spotify:")):
+            self._hide_search_suggestions()
+            return
+        self._suggest_req_id = getattr(self, "_suggest_req_id", 0) + 1
+        req_id = self._suggest_req_id
+
+        def _fetch() -> None:
+            if getattr(self, "_shutting_down", False) or req_id != getattr(self, "_suggest_req_id", 0):
+                return
+            try:
+                suggestions = get_search_suggestions(q)
+            except Exception:
+                suggestions = []
+            if req_id != getattr(self, "_suggest_req_id", 0):
+                return
+            # Include matching history hits at the top if not already present
+            hist_hits = [h for h in get_search_history(max_items=12) if q.casefold() in h.casefold()]
+            merged: List[str] = []
+            seen: set[str] = set()
+            for item in hist_hits[:2] + suggestions:
+                k = item.casefold()
+                if k not in seen:
+                    seen.add(k)
+                    merged.append(item)
+            self._on_ui(self._render_search_suggestions, merged[:6], False)
+
+        t = threading.Timer(0.22, _fetch)
+        t.daemon = True
+        self._suggest_timer = t
+        t.start()
+
     def do_search(self, query: str):
+        SpoffTUI._hide_search_suggestions(self)
+        try:
+            add_search_history(query)
+        except Exception:
+            pass
         if self.active_tab != "search":
             self.switch_view("search")
         self._search_request_id = getattr(self, "_search_request_id", 0) + 1
@@ -10358,7 +10679,13 @@ class SpoffTUI(App):
                 results = [direct_track] + [r for r in recs if r.get("id") != direct_track.get("id")]
                 fallback_msg = f"Resolved '{direct_track.get('title', 'Track')}' with {len(results)} Song Radio tracks. Press Enter to play."
         elif query.strip().startswith(("https://", "http://", "spotify:")):
-            fallback_msg = "Could not resolve that track link. Check the link and try again."
+            collection = resolve_collection_url(query)
+            if collection and collection.get("tracks"):
+                results = list(collection["tracks"])
+                engine_name = collection["kind"]
+                fallback_msg = f"Loaded {len(results)} tracks from {collection['kind']} '{collection['name']}'. Press Enter to play."
+            else:
+                fallback_msg = "Could not resolve that link. Check the URL and try again."
         elif engine == "spotify":
             ok, sp_results, err_msg = search_spotify_tracks(query, limit=25)
             if ok and sp_results:
@@ -10420,6 +10747,7 @@ class SpoffTUI(App):
                     return track
                 return None
 
+            last_publish = time.monotonic()
             with ThreadPoolExecutor(max_workers=8, thread_name_prefix="spoff-check") as pool:
                 for future in as_completed([pool.submit(check, t) for t in to_check]):
                     if not current():
@@ -10432,7 +10760,10 @@ class SpoffTUI(App):
                         ready.append(track)
                         ready.sort(key=lambda t: order[id(t)])
                         snapshot = list(ready)
-                    self.call_from_thread(SpoffTUI._publish_search_results, self, req_id, snapshot, None)
+                    now = time.monotonic()
+                    if len(snapshot) == 1 or (now - last_publish) >= 0.15:
+                        last_publish = now
+                        self.call_from_thread(SpoffTUI._publish_search_results, self, req_id, snapshot, None)
 
         if not current():
             return
@@ -10601,6 +10932,8 @@ class SpoffTUI(App):
             idx = event.cursor_row
             if idx is not None and 0 <= idx < len(self.playlists):
                 self.load_playlist_by_index(idx, focus_tracks=True)
+        elif table_id == "search-suggestions":
+            self._accept_search_suggestion(event.cursor_row)
         elif table_id == "track-table":
             self.play_current_table_row(event.cursor_row)
         elif table_id == "lyrics-table":

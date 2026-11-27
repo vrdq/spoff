@@ -415,9 +415,54 @@ def fetch_ytmusic_track(video_id_or_url: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _parse_ytm_search_item(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Normalizes a ytmusicapi search hit (song or video) into a Spoff track dict."""
+    if not isinstance(r, dict) or not r.get("videoId"):
+        return None
+    v_id = r["videoId"]
+    artists = ", ".join(a.get("name", "") for a in (r.get("artists") or []) if isinstance(a, dict) and a.get("name"))
+    if not artists:
+        artists = "Unknown Artist"
+
+    dur_str = r.get("duration") or ""
+    dur_ms = parse_duration_str(dur_str)
+    if not dur_ms and r.get("duration_seconds"):
+        dur_ms = _safe_duration_ms(r["duration_seconds"])
+
+    thumb_url = _extract_best_thumbnail(r, default_vid=v_id)
+    album_obj = r.get("album")
+    album_name = album_obj.get("name") if isinstance(album_obj, dict) else None
+
+    return {
+        "id": v_id,
+        "title": r.get("title") or "Unknown Title",
+        "artist": artists,
+        "duration_ms": dur_ms,
+        "url": f"https://www.youtube.com/watch?v={v_id}",
+        "source": "ytmusic",
+        "album": album_name,
+        "art_url": thumb_url,
+        "thumbnail": thumb_url,
+    }
+
+
+def _dedupe_key(track: Dict[str, Any]) -> Tuple[str, str]:
+    title = re.sub(
+        r"(?i)\s*[\(\[](?:official\s*(?:music\s*)?(?:video|audio|lyric(?:s|\s*video)?)|lyrics?|audio|hd|4k|explicit|clean)[\)\]]",
+        "",
+        str(track.get("title") or ""),
+    )
+    title_norm = " ".join(re.findall(r"[^\W_]+", title.casefold()))
+    primary_artist = str(track.get("artist") or "").split(",")[0]
+    artist_norm = " ".join(re.findall(r"[^\W_]+", primary_artist.casefold()))
+    return title_norm, artist_norm
+
+
 def search_ytmusic_tracks(query: str, limit: int = 25) -> List[Dict[str, Any]]:
     """
-    Searches YouTube Music for tracks with clean, studio-accurate metadata.
+    Searches YouTube Music for tracks with studio-accurate metadata.
+    Combines Top Result, official Songs, and Videos (for remixes, covers, live
+    sessions, and YouTube-only uploads), deduplicated in relevance order.
     Falls back gracefully to yt-dlp if needed.
     """
     q = query.strip()
@@ -428,34 +473,56 @@ def search_ytmusic_tracks(query: str, limit: int = 25) -> List[Dict[str, Any]]:
     ytm = get_ytmusic_client()
 
     if ytm:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _fetch(flt: Optional[str], lim: int) -> List[Dict[str, Any]]:
+            try:
+                if flt is None:
+                    return list(ytm.search(q, limit=lim) or [])
+                return list(ytm.search(q, filter=flt, limit=lim) or [])
+            except Exception as e:
+                logger.debug(f"ytmusicapi search (filter={flt}) failed for '{q}': {e}")
+                return []
+
         try:
-            results = ytm.search(q, filter="songs", limit=limit)
-            for r in results:
-                if not r or not r.get("videoId"):
-                    continue
-                v_id = r["videoId"]
-                artists = ", ".join(a.get("name", "") for a in r.get("artists", []) if a.get("name"))
-                if not artists:
-                    artists = "Unknown Artist"
+            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="spoff-ytm-search") as pool:
+                f_top = pool.submit(_fetch, None, 5)
+                f_songs = pool.submit(_fetch, "songs", limit)
+                f_videos = pool.submit(_fetch, "videos", min(10, limit))
+                top_raw = f_top.result()
+                songs_raw = f_songs.result()
+                videos_raw = f_videos.result()
 
-                dur_str = r.get("duration") or ""
-                dur_ms = parse_duration_str(dur_str)
-                if not dur_ms and r.get("duration_seconds"):
-                    dur_ms = _safe_duration_ms(r["duration_seconds"])
+            seen_ids: set[str] = set()
+            seen_keys: set[Tuple[str, str]] = set()
 
-                thumb_url = _extract_best_thumbnail(r, default_vid=v_id)
+            def _add(item: Dict[str, Any], allow_dup_key: bool = False) -> None:
+                parsed = _parse_ytm_search_item(item)
+                if not parsed:
+                    return
+                vid = parsed["id"]
+                if vid in seen_ids:
+                    return
+                key = _dedupe_key(parsed)
+                if not allow_dup_key and key[0] and key in seen_keys:
+                    return
+                seen_ids.add(vid)
+                if key[0]:
+                    seen_keys.add(key)
+                tracks.append(parsed)
 
-                tracks.append({
-                    "id": v_id,
-                    "title": r.get("title") or "Unknown Title",
-                    "artist": artists,
-                    "duration_ms": dur_ms,
-                    "url": f"https://www.youtube.com/watch?v={v_id}",
-                    "source": "ytmusic",
-                    "album": r.get("album", {}).get("name") if r.get("album") else None,
-                    "art_url": thumb_url,
-                    "thumbnail": thumb_url,
-                })
+            # 1. Top result (when it is a playable song or video)
+            for r in top_raw:
+                if isinstance(r, dict) and r.get("category") == "Top result" and r.get("resultType") in ("song", "video"):
+                    _add(r)
+
+            # 2. Official songs (primary results)
+            for r in songs_raw:
+                _add(r)
+
+            # 3. Videos (remixes, covers, live versions, unofficial uploads not indexed as songs)
+            for r in videos_raw:
+                _add(r)
 
             if tracks:
                 return tracks[:limit]
@@ -520,6 +587,15 @@ def get_ytmusic_search_suggestions(query: str) -> List[str]:
     q = query.strip()
     if not q:
         return []
+    ytm = get_ytmusic_client()
+    if ytm and hasattr(ytm, "get_search_suggestions"):
+        try:
+            raw = ytm.get_search_suggestions(q) or []
+            cleaned = [s.strip() for s in raw if isinstance(s, str) and s.strip()]
+            if cleaned:
+                return cleaned[:6]
+        except Exception as e:
+            logger.debug(f"ytmusicapi suggestions failed: {e}")
     try:
         encoded = urllib.parse.quote(q)
         url = f"https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&q={encoded}"
